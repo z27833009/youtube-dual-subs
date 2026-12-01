@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.1.0
+// @version      1.2.0
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -482,37 +482,56 @@
     return null;
   }
 
+  // 同一个 baseUrl 的几种取法：有的环境下"原样追加参数"能过，有的必须重排参数
+  function candidateUrls(baseUrl, lang, tlang) {
+    const out = [];
+    const sep = baseUrl.indexOf('?') >= 0 ? '&' : '?';
+    out.push(buildUrl(baseUrl, lang, tlang));
+    if (!tlang) {
+      out.push(baseUrl + sep + 'fmt=json3');
+    } else {
+      out.push(baseUrl + sep + 'fmt=json3&tlang=' + encodeURIComponent(tlang));
+      if (tlang === 'zh-Hans') out.push(baseUrl + sep + 'fmt=json3&tlang=zh-CN');
+    }
+    return out;
+  }
+
+  async function fetchCuesFrom(urls) {
+    for (let i = 0; i < urls.length; i++) {
+      const r = await fetchText(urls[i]);
+      if (r.text) {
+        const cues = parseAny(r.text);
+        if (cues.length) return cues;
+      }
+    }
+    return null;
+  }
+
   /**
    * 取一条字幕轨。tlang 为空表示原始字幕，否则是 YouTube 官方自动翻译。
    */
   async function loadTrack(videoId, baseUrl, lang, tlang) {
-    // 1) 直连
-    let r = await fetchText(buildUrl(baseUrl, lang, tlang));
-    if (r.text) {
-      const cues = parseAny(r.text);
-      if (cues.length) return { cues: cues, via: 'direct' };
-    }
-    debug('direct failed', lang, tlang, r.error);
+    // 1) 直连（多种 URL 变体）
+    let cues = await fetchCuesFrom(candidateUrls(baseUrl, lang, tlang));
+    if (cues) return { cues: cues, via: 'direct' };
+    debug('direct failed', lang, tlang);
 
     // 2) 复用页面自己请求过的、带有效签名的 URL
     const got = findCapturedExact(videoId, tlang) || findCapturedFor(videoId);
     if (got && got.url !== baseUrl) {
-      r = await fetchText(buildUrl(got.url, lang, tlang));
-      if (r.text) {
-        const cues = parseAny(r.text);
-        if (cues.length) return { cues: cues, via: 'captured' };
-      }
-      debug('captured failed', lang, tlang, r.error);
+      cues = await fetchCuesFrom(candidateUrls(got.url, lang, tlang));
+      if (cues) return { cues: cues, via: 'captured' };
+      debug('captured failed', lang, tlang);
     }
 
     // 3) 让 YouTube 自己加载，再从钩子里拿
     const hit = findCapturedCues(videoId, lang, tlang);
     if (hit) {
-      const cues = parseAny(hit.text);
-      if (cues.length) return { cues: cues, via: 'hook' };
+      cues = parseAny(hit.text);
+      if (cues && cues.length) return { cues: cues, via: 'hook' };
     }
 
-    return { cues: [], via: null, error: r.error };
+    return { cues: [], via: null, error: 'empty' };
   }
 
   function enableNativeCC() {
@@ -522,17 +541,53 @@
     }
   }
 
-  // 让播放器自己去加载指定轨道（它会带上正确的签名/POT），我们从钩子里捡结果
+  // 从播放器给的 translationLanguages 里取翻译语言名
+  function translationName(tlang) {
+    const pr = getPlayerResponse();
+    const r = pr && pr.captions && pr.captions.playerCaptionsTracklistRenderer;
+    const list = (r && r.translationLanguages) || [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].languageCode !== tlang) continue;
+      const n = list[i].languageName;
+      if (typeof n === 'string') return n;
+      if (n && n.simpleText) return n.simpleText;
+      if (n && Array.isArray(n.runs)) return n.runs.map((x) => x.text).join('');
+    }
+    return '';
+  }
+
+  // 让播放器自己去加载指定轨道（它会带上正确的签名/POT），我们从钩子里捡结果。
+  // 关键：translationLanguage 必须带 languageName，否则播放器会变成「英语 >> undefined」并卡死。
   function forceNativeTrack(lang, tlang) {
     const p = getPlayer();
-    if (!p || typeof p.setOption !== 'function') return;
+    if (!p || typeof p.setOption !== 'function') return false;
     try {
       if (tlang) {
-        p.setOption('captions', 'track', { languageCode: lang, translationLanguage: { languageCode: tlang } });
+        const name = translationName(tlang) || secondLabel(tlang);
+        if (!name) return false;
+        p.setOption('captions', 'track', {
+          languageCode: lang,
+          translationLanguage: { languageCode: tlang, languageName: name }
+        });
       } else {
         p.setOption('captions', 'track', { languageCode: lang });
       }
-    } catch (e) { /* ignore */ }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 修复旧版本留下的坏状态（播放器字幕菜单显示 "xx >> undefined"）
+  function repairNativeTrack() {
+    const p = getPlayer();
+    if (!p || typeof p.getOption !== 'function' || typeof p.setOption !== 'function') return;
+    let t = null;
+    try { t = p.getOption('captions', 'track'); } catch (e) { return; }
+    if (!t || !t.translationLanguage) return;
+    if (String(t.displayName || '').indexOf('undefined') >= 0) {
+      try { p.setOption('captions', 'track', { languageCode: t.languageCode }); } catch (e) { /* ignore */ }
+    }
   }
 
   async function waitForHook(videoId, lang, tlang, ms) {
@@ -553,6 +608,7 @@
 
   async function loadSubtitles() {
     ensureMounted();
+    repairNativeTrack();
     const pr = getPlayerResponse();
     const videoId = pr && pr.videoDetails ? pr.videoDetails.videoId : null;
     if (!videoId) return;
@@ -631,7 +687,7 @@
     startLoop();
 
     if (!secondCues.length && secondLang) {
-      setStatus('已显示原语言字幕，但中文轨未取到（该视频可能不支持自动翻译）');
+      setStatus('中文轨没取到。可在 CC 菜单里选「自动翻译 → 中文（简体）」，再点「重试」。');
     } else {
       setStatus('');
     }
@@ -866,7 +922,7 @@
       if (!seen && /\/watch|\/shorts/.test(location.pathname)) {
         try { sessionStorage.setItem('ytds.hinted', '1'); } catch (e) { /* ignore */ }
         setTimeout(() => {
-          if (!state.status) setStatus('双字幕已开启 · 点播放器右上角「字」或按 Shift+D 调整');
+          if (!state.status) showToast('双字幕已开启 · 点播放器右上角「字」或按 Shift+D 调整', 6000);
         }, 2500);
       }
     }
@@ -912,9 +968,7 @@
   }
 
   let toastTimer = 0;
-  function setStatus(msg) {
-    state.status = msg || '';
-    updatePanelStatus();
+  function showToast(msg, ms) {
     if (!elToast) return;
     if (!msg) {
       clearTimeout(toastTimer);
@@ -924,7 +978,13 @@
     elToast.textContent = msg;
     elToast.classList.add('on');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => elToast && elToast.classList.remove('on'), 6000);
+    toastTimer = setTimeout(() => elToast && elToast.classList.remove('on'), ms || 6000);
+  }
+
+  function setStatus(msg) {
+    state.status = msg || '';
+    updatePanelStatus();
+    showToast(msg);
   }
 
   function updatePanelStatus() {
