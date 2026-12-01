@@ -4,6 +4,16 @@
 
 ![效果](screenshot.png)
 
+## 一键安装（从本仓库）
+
+装好 Tampermonkey 后，直接点这个链接就会弹出安装页：
+
+```
+https://raw.githubusercontent.com/z27833009/youtube-dual-subs/main/youtube-dual-subs.user.js
+```
+
+> 以后仓库里更新了脚本，Tampermonkey 会自动检查到新版本并提示升级。
+
 ---
 
 ## 一、装哪个？
