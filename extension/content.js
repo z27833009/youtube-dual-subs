@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.3.2
+// @version      1.3.3
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.3.2';
+  const VERSION = '1.3.3';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -60,10 +60,10 @@
     ['zh-Hant', '中文（繁體）'],
     ['en', '英语'],
     ['ja', '日语'],
+    ['de', '德语'],
     ['ko', '韩语'],
     ['es', '西班牙语'],
     ['fr', '法语'],
-    ['de', '德语'],
     ['ru', '俄语'],
     ['off', '关闭第二行']
   ];
