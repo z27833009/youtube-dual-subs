@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.2.2
+// @version      1.3.0
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.2.2';
+  const VERSION = '1.3.0';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -100,6 +100,7 @@
     tracks: [],            // 原始 captionTracks
     firstTrack: null,
     secondLang: null,
+    secondSource: '',
     firstCues: [],
     secondCues: [],
     firstCursor: null,
@@ -318,6 +319,52 @@
     return lang;
   }
 
+  // streamingData 里所有音轨（自动配音视频会有十几条），其中 audioIsDefault 的那条就是原声，
+  // displayName 通常带「原始」后缀，例如 en-US.4 = "英语 (US)原始"
+  function streamingAudioTracks(pr) {
+    const af = (pr && pr.streamingData && pr.streamingData.adaptiveFormats) || [];
+    const seen = {};
+    const out = [];
+    for (let i = 0; i < af.length; i++) {
+      const at = af[i] && af[i].audioTrack;
+      if (!at || !at.id || seen[at.id]) continue;
+      seen[at.id] = 1;
+      out.push({ id: String(at.id), name: at.displayName || '', isDefault: at.audioIsDefault === true });
+    }
+    return out;
+  }
+
+  // 「原声」的语言：优先 audioIsDefault，其次正在播放的音轨
+  function originalAudioLangOf(pr) {
+    const list = streamingAudioTracks(pr);
+    const def = list.find((a) => a.isDefault);
+    if (def) {
+      const lang = def.id.split('.')[0];
+      if (lang && lang !== 'und') return lang;
+    }
+    return audioLangOf(pr);
+  }
+
+  // 中文简繁归一：zh-Hans / zh-CN / zh 算简体，zh-Hant / zh-TW / zh-HK 算繁体
+  function zhVariantOf(code) {
+    const c = normLang(code);
+    if (c.indexOf('zh') !== 0) return '';
+    return /hant|tw|hk|mo/.test(c) ? 'hant' : 'hans';
+  }
+
+  // 视频自带的目标语言字幕轨（manualOnly=true 时只要人工字幕）
+  function builtinTrackFor(tracks, lang, manualOnly) {
+    if (!lang) return null;
+    const zhWant = isZh(lang) ? zhVariantOf(lang) : '';
+    const cands = tracks.filter((t) => {
+      if (manualOnly && t.kind === 'asr') return false;
+      if (zhWant) return isZh(t.languageCode) && zhVariantOf(t.languageCode) === zhWant;
+      return sameLang(t.languageCode, lang);
+    });
+    if (!cands.length) return null;
+    return cands.find((t) => t.kind !== 'asr') || cands[0];
+  }
+
   function pickOriginalTrack(tracks, pr) {
     if (!tracks.length) return null;
 
@@ -328,9 +375,9 @@
       if (hit) return hit;
     }
 
-    // 2) 正在播放的音轨语言（自动配音视频里唯一可靠的信号）
-    const byAudio = pickByLang(tracks, audioLangOf(pr));
-    if (byAudio) return byAudio;
+    // 2) 原声的语言（audioIsDefault 那条音轨，自动配音视频里唯一可靠的信号）
+    const byOriginal = pickByLang(tracks, originalAudioLangOf(pr));
+    if (byOriginal) return byOriginal;
 
     // 3) videoDetails.defaultAudioLanguage
     const byDefault = pickByLang(tracks, pr && pr.videoDetails ? pr.videoDetails.defaultAudioLanguage : '');
@@ -653,6 +700,7 @@
     state.firstCues = [];
     state.secondCues = [];
     state.firstTrack = null;
+    state.secondSource = '';
     state.status = '';
     setStatus('正在获取字幕…');
 
@@ -695,15 +743,30 @@
     state.firstCursor = makeCursor(firstCues);
 
     let secondCues = [];
+    let secondSource = '';
     if (secondLang) {
-      const sRes = await loadTrack(videoId, first.baseUrl, first.languageCode, secondLang);
-      if (token !== state.loadToken) return;
-      secondCues = sRes.cues;
+      // a) 视频自带的目标语言字幕（人工优先，质量比机器翻译好）
+      const builtin = builtinTrackFor(tracks, secondLang, true);
+      if (builtin && builtin.baseUrl !== first.baseUrl) {
+        const rb = await loadTrack(videoId, builtin.baseUrl, builtin.languageCode, '');
+        if (token !== state.loadToken) return;
+        if (rb.cues.length) { secondCues = rb.cues; secondSource = 'builtin'; }
+      }
+
+      // b) YouTube 官方自动翻译
+      if (!secondCues.length) {
+        const sRes = await loadTrack(videoId, first.baseUrl, first.languageCode, secondLang);
+        if (token !== state.loadToken) return;
+        secondCues = sRes.cues;
+        if (secondCues.length) secondSource = 'tlang';
+      }
       if (!secondCues.length) {
         secondCues = await waitForHook(videoId, first.languageCode, secondLang, 2500);
         if (token !== state.loadToken) return;
+        if (secondCues.length) secondSource = 'tlang';
       }
-      // 还是空：换同语言的其他轨再试（人工字幕 / 自动识别 的翻译可用性不一定一样）
+
+      // c) 换同语言的其他轨再试（人工字幕 / 自动识别 的翻译可用性不一定一样）
       if (!secondCues.length) {
         const alts = tracks.filter((t) =>
           t !== first && t.baseUrl && t.baseUrl !== first.baseUrl && sameLang(t.languageCode, first.languageCode)
@@ -711,10 +774,21 @@
         for (let i = 0; i < alts.length && i < 2; i++) {
           if (token !== state.loadToken) return;
           const r2 = await loadTrack(videoId, alts[i].baseUrl, alts[i].languageCode, secondLang);
-          if (r2.cues.length) { secondCues = r2.cues; break; }
+          if (r2.cues.length) { secondCues = r2.cues; secondSource = 'tlang'; break; }
+        }
+      }
+
+      // d) 目标语言自己的 ASR 轨（例如中文配音自动生成的字幕）
+      if (!secondCues.length) {
+        const asrAlt = builtinTrackFor(tracks, secondLang, false);
+        if (asrAlt && asrAlt.baseUrl !== first.baseUrl) {
+          const ra = await loadTrack(videoId, asrAlt.baseUrl, asrAlt.languageCode, '');
+          if (token !== state.loadToken) return;
+          if (ra.cues.length) { secondCues = ra.cues; secondSource = 'builtin-asr'; }
         }
       }
     }
+    state.secondSource = secondSource;
 
     state.secondCues = secondCues;
     state.secondCursor = makeCursor(secondCues);
@@ -1040,7 +1114,13 @@
     else if (state.status) st.textContent = state.status;
     else if (state.firstCues.length) {
       const a = state.firstTrack ? trackLabel(state.firstTrack) : '?';
-      const b = state.secondCues.length ? secondLabel(state.secondLang) : '关闭';
+      let b = '关闭';
+      if (state.secondCues.length) {
+        b = secondLabel(state.secondLang) +
+          (state.secondSource === 'builtin' ? '（内置字幕）'
+            : state.secondSource === 'builtin-asr' ? '（内置·自动）'
+              : '（YouTube 自动翻译）');
+      }
       st.textContent = '已加载：' + a + ' + ' + b + '（' + state.firstCues.length + ' 条）';
     } else {
       st.textContent = '等待视频加载…';
@@ -1291,6 +1371,7 @@
     state.loading = false;
     state.firstCues = [];
     state.secondCues = [];
+    state.secondSource = '';
     state.firstCursor = null;
     state.secondCursor = null;
     state.lastFirst = '';
@@ -1383,6 +1464,7 @@
       audioTrack: (playingAudioTrack(pr) || {}).audioTrackId || null,
       firstTrack: state.firstTrack ? state.firstTrack.languageCode + '/' + (state.firstTrack.kind || 'manual') : null,
       secondLang: state.secondLang,
+      secondSource: state.secondSource,
       firstCues: state.firstCues.length,
       secondCues: state.secondCues.length,
       status: state.status,

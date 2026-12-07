@@ -112,6 +112,28 @@ YouTube 的 `playerCaptionsTracklistRenderer.captionTracks` 里，每条语言�
 
 两者时间轴天然对齐，所以双语切换不会错位；也没有任何额外网络请求和账号/密钥。
 
+### 取轨优先级（v1.3.0）
+
+**原语言那一行 = 视频的「原声」**，判断顺序：
+
+1. 面板里手动指定的语言
+2. `streamingData.adaptiveFormats[].audioTrack` 里 `audioIsDefault: true` 的那条音轨 —— 它的 `displayName` 通常直接写着「英语 (US)原始」。自动配音视频有十几条音轨，只有这条是原声
+3. `videoDetails.defaultAudioLanguage`
+4. 播放器标记的默认字幕轨
+5. 标题的书写系统
+6. 盲选（兜底）
+
+同一门语言里优先用**人工字幕**（有标点、断句好），没有再退回自动识别。
+
+**中文那一行**，按质量从高到低：
+
+1. 视频**自带**的中文字幕（人工字幕，`zh-CN`/`zh-Hans`/`zh` 算简体，`zh-TW`/`zh-Hant` 算繁体）
+2. YouTube **官方自动翻译**（`tlang=zh-Hans`）
+3. 同语言其他字幕轨再试（人工 / 自动识别的翻译可用性不一定一样）
+4. 视频自带的中文 ASR 轨（例如中文配音自动生成的字幕）
+
+面板底部会写明用的是哪种：`（内置字幕）`、`（YouTube 自动翻译）`、`（内置·自动）`。
+
 **取字幕的三级兜底**（YouTube 最近对部分 IP / 自动化会话会返回 200 但 0 字节）：
 
 1. 直连 `baseUrl`；
