@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.3.1
+// @version      1.3.2
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,13 +38,14 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.3.1';
+  const VERSION = '1.3.2';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
     enabled: true,
     origLang: 'auto',      // 'auto' 或具体语言码
     secondLang: 'zh-Hans', // 'zh-Hans' | 'zh-Hant' | 'en' | ... | 'off'
+    missingOrig: 'show',   // 原声语言没有字幕轨时：'show' 显示现有轨 / 'zh' 只显示中文
     size: 26,              // 主字幕字号（px @ 540p 高度基准）
     bottom: 11,            // 距播放器底部百分比
     offset: 0,             // 时间偏移（秒）
@@ -102,6 +103,7 @@
     secondLang: null,
     secondSource: '',
     pickWarn: '',
+    hideFirst: false,
     firstCues: [],
     secondCues: [],
     firstCursor: null,
@@ -731,6 +733,7 @@
     } else {
       state.pickWarn = '';
     }
+    state.hideFirst = !!(state.pickWarn && settings.missingOrig === 'zh');
 
     const firstRes = await loadTrack(videoId, first.baseUrl, first.languageCode, '');
     if (token !== state.loadToken) return;
@@ -980,6 +983,7 @@
     panel.appendChild(makeRow('启用', [makeCheck('enabled')]));
     panel.appendChild(makeRow('原语言', [makeSelect('origLang')]));
     panel.appendChild(makeRow('第二行', [makeSelect('secondLang')]));
+    panel.appendChild(makeRow('原声无字幕时', [makeSelect('missingOrig')]));
     panel.appendChild(makeRow('字号', [makeRange('size', 14, 44, 1), el('b', 'v')]));
     panel.appendChild(makeRow('高度', [makeRange('bottom', 2, 30, 1), el('b', 'v')]));
     panel.appendChild(makeRow('偏移', [makeRange('offset', -2, 2, 0.1), el('b', 'v')]));
@@ -1192,7 +1196,7 @@
     const c1 = state.firstCursor ? state.firstCursor(t) : null;
     const c2 = state.secondCursor ? state.secondCursor(t) : null;
 
-    const firstText = c1 ? c1.text : '';
+    const firstText = state.hideFirst ? '' : (c1 ? c1.text : '');
     const secondText = c2 ? c2.text : '';
 
     // 上行 / 下行
@@ -1218,6 +1222,13 @@
       const o = document.createElement('option');
       o.value = v; o.textContent = label;
       secSel.appendChild(o);
+    });
+
+    const moSel = elPanel.querySelector('[data-k="missingOrig"]');
+    [['show', '显示现有轨（+提示）'], ['zh', '只显示中文']].forEach(([v, label]) => {
+      const o = document.createElement('option');
+      o.value = v; o.textContent = label;
+      moSel.appendChild(o);
     });
 
     elPanel.addEventListener('click', (e) => e.stopPropagation());
@@ -1255,6 +1266,7 @@
     bind('[data-k="enabled"]', 'enabled', 'check');
     bind('[data-k="origLang"]', 'origLang', 'select');
     bind('[data-k="secondLang"]', 'secondLang', 'select');
+    bind('[data-k="missingOrig"]', 'missingOrig', 'select');
     bind('[data-k="size"]', 'size', 'range');
     bind('[data-k="bottom"]', 'bottom', 'range');
     bind('[data-k="offset"]', 'offset', 'range');
