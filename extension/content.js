@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.2.1
+// @version      1.2.2
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -287,12 +287,13 @@
     return 'en';
   }
 
+  // 同一门语言里优先人工字幕（有标点、断句好），没有再退回自动识别
   function pickByLang(tracks, lang) {
     if (!lang) return null;
     const exact = tracks.filter((t) => normLang(t.languageCode) === normLang(lang));
     if (exact.length) return exact.find((t) => t.kind !== 'asr') || exact[0];
     const main = tracks.filter((t) => mainLang(t.languageCode) === mainLang(lang));
-    if (main.length) return main.find((t) => t.kind === 'asr') || main[0];
+    if (main.length) return main.find((t) => t.kind !== 'asr') || main[0];
     return null;
   }
 
@@ -701,6 +702,17 @@
       if (!secondCues.length) {
         secondCues = await waitForHook(videoId, first.languageCode, secondLang, 2500);
         if (token !== state.loadToken) return;
+      }
+      // 还是空：换同语言的其他轨再试（人工字幕 / 自动识别 的翻译可用性不一定一样）
+      if (!secondCues.length) {
+        const alts = tracks.filter((t) =>
+          t !== first && t.baseUrl && t.baseUrl !== first.baseUrl && sameLang(t.languageCode, first.languageCode)
+        );
+        for (let i = 0; i < alts.length && i < 2; i++) {
+          if (token !== state.loadToken) return;
+          const r2 = await loadTrack(videoId, alts[i].baseUrl, alts[i].languageCode, secondLang);
+          if (r2.cues.length) { secondCues = r2.cues; break; }
+        }
       }
     }
 

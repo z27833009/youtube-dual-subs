@@ -72,8 +72,10 @@ https://raw.githubusercontent.com/z27833009/youtube-dual-subs/main/youtube-dual-
 
 > **v1.2.1 修复了"英语视频显示阿拉伯语字幕"**：YouTube 现在会给大量视频生成「自动配音」，一条视频可能带十几条 ASR 字幕轨（排序后第一条常常是阿拉伯语）。旧逻辑「有 ASR 就取第一条」必然选错。现在改为读 `defaultAudioTrackIndex` → `audioTracks[i].audioTrackId`（例如 `en-US.4`），判断你**实际在听哪门语言**，再匹配对应的字幕轨。
 >
-> 排错小工具：在视频页控制台执行 `__ytds()`，会打印当前选中的轨道、音轨语言、两条轨的字幕条数和状态：
+> **v1.2.2**：同一门语言优先用人工字幕（例如 Fox News 的「英语 - CC1」，有标点、断句更好），没有再退回自动识别；中文轨取不到时会换同语言的其他字幕轨再试一次。
+
 >
+> 排错小工具：在视频页控制台执行 `__ytds()`，会打印当前选中的轨道、音轨语言、两条轨的字幕条数和状态：>
 > ```js
 > __ytds()
 > // { audioLang: "en-US", firstTrack: "en-US/manual", secondLang: "zh-Hans", ... }
