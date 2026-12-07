@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.3.0
+// @version      1.3.1
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.1';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -101,6 +101,7 @@
     firstTrack: null,
     secondLang: null,
     secondSource: '',
+    pickWarn: '',
     firstCues: [],
     secondCues: [],
     firstCursor: null,
@@ -722,6 +723,15 @@
     const secondLang = resolveSecondLang(first);
     state.secondLang = secondLang;
 
+    // 兜底提示：万一原声语言根本没有对应字幕轨，不要静默显示别的语言
+    const origAudio = originalAudioLangOf(pr);
+    if (origAudio && first && !sameLang(first.languageCode, origAudio)) {
+      state.pickWarn = '原声是' + langLabel(origAudio) + '，但没有这条字幕轨，暂用「' +
+        trackLabel(first) + '」，可在面板「原语言」里改';
+    } else {
+      state.pickWarn = '';
+    }
+
     const firstRes = await loadTrack(videoId, first.baseUrl, first.languageCode, '');
     if (token !== state.loadToken) return;
 
@@ -806,6 +816,8 @@
 
     if (!secondCues.length && secondLang) {
       setStatus('中文轨没取到。可在 CC 菜单里选「自动翻译 → 中文（简体）」，再点「重试」。');
+    } else if (state.pickWarn) {
+      setStatus(state.pickWarn);
     } else {
       setStatus('');
     }
@@ -1295,7 +1307,8 @@
       sel.appendChild(o);
     });
     sel.value = cur;
-    if (sel.value !== cur) { sel.value = 'auto'; settings.origLang = 'auto'; }
+    // 只有拿到完整轨道列表后才允许纠正——否则首屏时列表是空的，会把用户的选择改成"自动"
+    if (state.tracks.length && sel.value !== cur) { sel.value = 'auto'; settings.origLang = 'auto'; }
   }
 
   function updateFab() {
