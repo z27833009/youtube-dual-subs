@@ -2,7 +2,7 @@
 // @name         YouTube 双字幕（原语言 + 中文）
 // @name:en      YouTube Dual Subtitles (Original + Chinese)
 // @namespace    https://github.com/yt-dual-subs
-// @version      1.2.0
+// @version      1.2.1
 // @description  在 YouTube 上同时显示两行字幕：原语言字幕 + 中文。完全使用 YouTube 自带的字幕轨与官方自动翻译（tlang），不调用任何第三方翻译接口。
 // @author       -
 // @match        https://www.youtube.com/*
@@ -38,7 +38,7 @@
    * 0. 常量与设置
    * ------------------------------------------------------------------ */
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const STORAGE_KEY = 'ytds.settings.v1';
 
   const DEFAULTS = {
@@ -287,35 +287,67 @@
     return 'en';
   }
 
+  function pickByLang(tracks, lang) {
+    if (!lang) return null;
+    const exact = tracks.filter((t) => normLang(t.languageCode) === normLang(lang));
+    if (exact.length) return exact.find((t) => t.kind !== 'asr') || exact[0];
+    const main = tracks.filter((t) => mainLang(t.languageCode) === mainLang(lang));
+    if (main.length) return main.find((t) => t.kind === 'asr') || main[0];
+    return null;
+  }
+
+  // 播放器实际在播的那条音轨的语言。
+  // 自动配音的视频（Fox News / TED 这类）会有十几条 asr 轨，第一条往往是阿拉伯语，
+  // 只有 audioTrackId（如 "en-US.4"）才说得清到底在说哪门语言。
+  function playingAudioTrack(pr) {
+    const r = pr && pr.captions && pr.captions.playerCaptionsTracklistRenderer;
+    const list = (r && r.audioTracks) || [];
+    if (!list.length) return null;
+    const idx = r && typeof r.defaultAudioTrackIndex === 'number' ? r.defaultAudioTrackIndex : -1;
+    if (idx >= 0 && list[idx] && list[idx].audioTrackId) return list[idx];
+    return list.find((a) => a && a.audioTrackId && a.hasDefaultTrack) ||
+           list.find((a) => a && a.audioTrackId) || null;
+  }
+
+  function audioLangOf(pr) {
+    const at = playingAudioTrack(pr);
+    const id = at && at.audioTrackId ? String(at.audioTrackId) : '';
+    const lang = id.split('.')[0];
+    if (!lang || lang === 'und') return '';
+    return lang;
+  }
+
   function pickOriginalTrack(tracks, pr) {
     if (!tracks.length) return null;
 
+    // 1) 用户在面板里指定
     if (settings.origLang && settings.origLang !== 'auto') {
       const hit = tracks.find((t) => normLang(t.languageCode) === normLang(settings.origLang)) ||
                   tracks.find((t) => sameLang(t.languageCode, settings.origLang));
       if (hit) return hit;
     }
 
-    const audio = normLang(pr && pr.videoDetails ? pr.videoDetails.defaultAudioLanguage : '');
+    // 2) 正在播放的音轨语言（自动配音视频里唯一可靠的信号）
+    const byAudio = pickByLang(tracks, audioLangOf(pr));
+    if (byAudio) return byAudio;
+
+    // 3) videoDetails.defaultAudioLanguage
+    const byDefault = pickByLang(tracks, pr && pr.videoDetails ? pr.videoDetails.defaultAudioLanguage : '');
+    if (byDefault) return byDefault;
+
+    // 4) 播放器自己标的默认字幕轨
+    const at = playingAudioTrack(pr);
+    const di = at && typeof at.defaultCaptionTrackIndex === 'number' ? at.defaultCaptionTrackIndex : -1;
+    if (di >= 0 && tracks[di]) return tracks[di];
+
+    // 5) 标题书写系统
+    const byGuess = pickByLang(tracks, guessLangFromTitle(pr && pr.videoDetails ? pr.videoDetails.title : ''));
+    if (byGuess) return byGuess;
+
+    // 6) 实在没线索才盲选
     const asr = tracks.filter((t) => t.kind === 'asr');
     const manual = tracks.filter((t) => t.kind !== 'asr');
-
-    if (audio) {
-      const a1 = asr.find((t) => sameLang(t.languageCode, audio));
-      if (a1) return a1;
-      const m1 = manual.find((t) => sameLang(t.languageCode, audio));
-      if (m1) return m1;
-    }
-    // 自动识别字幕只可能出现在"正在说"的那门语言上，最可靠
-    if (asr.length) return asr[0];
-
-    const guess = guessLangFromTitle(pr && pr.videoDetails ? pr.videoDetails.title : '');
-    if (guess) {
-      const g1 = manual.find((t) => sameLang(t.languageCode, guess));
-      if (g1) return g1;
-    }
-    if (manual.length) return manual[0];
-    return tracks[0];
+    return asr[0] || manual[0] || tracks[0];
   }
 
   function resolveSecondLang(firstTrack) {
@@ -1328,6 +1360,23 @@
     if (document.body) boot();
     else document.addEventListener('DOMContentLoaded', boot, { once: true });
   }
+
+  // 排错用：控制台执行 __ytds() 可以看到到底选了哪条轨道
+  window.__ytds = function () {
+    const pr = getPlayerResponse();
+    return {
+      version: VERSION,
+      videoId: state.videoId,
+      audioLang: audioLangOf(pr),
+      audioTrack: (playingAudioTrack(pr) || {}).audioTrackId || null,
+      firstTrack: state.firstTrack ? state.firstTrack.languageCode + '/' + (state.firstTrack.kind || 'manual') : null,
+      secondLang: state.secondLang,
+      firstCues: state.firstCues.length,
+      secondCues: state.secondCues.length,
+      status: state.status,
+      tracks: state.tracks.map((t) => t.languageCode + (t.kind === 'asr' ? '(asr)' : ''))
+    };
+  };
 
   init();
 })();
